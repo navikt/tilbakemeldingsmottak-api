@@ -33,7 +33,7 @@
 
         <!-- NAV internal dependencies -->
         <token-support.version>6.0.12</token-support.version>
-        <mock-oauth2-server.version>6.0.2</mock-oauth2-server.version>
+        <mock-oauth2-server.version>7.0.1</mock-oauth2-server.version>
         <spring-core.version>7.1.0</spring-core.version>
         <spring-security-test.version>7.2.0</spring-security-test.version>
         <caffeine.version>3.3.1</caffeine.version>
