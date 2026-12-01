@@ -78,7 +78,7 @@
         <handlebars.version>4.5.5</handlebars.version>
         <springdoc-openapi.version>3.1.1</springdoc-openapi.version>
         <cyclonedx-maven-plugin.version>2.9.3</cyclonedx-maven-plugin.version>
-        <swagger-annotations.version>2.2.55</swagger-annotations.version>
+        <swagger-annotations.version>3.0.0</swagger-annotations.version>
         <httpcore5.version>5.4.3</httpcore5.version>
         <javax.activation.version>1.2.0</javax.activation.version>
         <poi.version>5.5.1</poi.version>
