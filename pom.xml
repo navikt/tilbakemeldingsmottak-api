@@ -81,7 +81,7 @@
         <swagger-annotations.version>2.2.55</swagger-annotations.version>
         <httpcore5.version>5.4.3</httpcore5.version>
         <javax.activation.version>1.2.0</javax.activation.version>
-        <poi.version>5.5.1</poi.version>
+        <poi.version>6.0.0</poi.version>
 
         <!-- Maven plugins -->
         <maven-surefire-plugin.version>3.5.5</maven-surefire-plugin.version>
