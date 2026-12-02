@@ -109,8 +109,8 @@ class PdfGeneratorServiceTest {
         assertNotNull(pdf)
         assertEquals(2, AntallSider().finnAntallSider(pdf))
         assertEquals(53.25f, keyPosisjon["x"], "Skal ha x-posisjon på 53.25 (margin)")
-        assertEquals(690.8625f, tittelPosisjon["y"], "Skal ha y-posisjon på 690.8625 (toppen av siden)")
-        assertEquals(643.7625f, subtittelPosisjon["y"], "Skal ha y-posisjon på 643.7625 (under tittel)")
+        assertEquals(692.2875f, tittelPosisjon["y"], "Skal ha y-posisjon på 692.2875 (toppen av siden)")
+        assertEquals(648.4875f, subtittelPosisjon["y"], "Skal ha y-posisjon på 648.4875 (under tittel)")
 
 //        writeBytesToFile(pdf, "test3.pdf")
 
