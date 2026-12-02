@@ -1,5 +1,6 @@
 package no.nav.tilbakemeldingsmottak.consumer.email
 
+import com.azure.core.http.HttpClient
 import com.microsoft.graph.serviceclient.GraphServiceClient
 import no.nav.tilbakemeldingsmottak.consumer.email.aad.AADMailClient
 import no.nav.tilbakemeldingsmottak.consumer.email.aad.AADMailClientImpl
@@ -7,6 +8,7 @@ import no.nav.tilbakemeldingsmottak.consumer.email.aad.AADMailConfiguration
 import no.nav.tilbakemeldingsmottak.consumer.email.aad.AADProperties
 import no.nav.tilbakemeldingsmottak.consumer.email.aad.AzureEmailService
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -68,5 +70,10 @@ class EmailServiceConfigTest {
                 assertEquals(1, context.getBeansOfType(GraphServiceClient::class.java).size)
                 assertTrue(context.getBean(AADMailClient::class.java) is AADMailClientImpl)
             }
+    }
+
+    @Test
+    fun `default Azure HTTP client builds without linkage errors`() {
+        assertNotNull(HttpClient.createDefault())
     }
 }
