@@ -28,11 +28,6 @@ class AADMailConfiguration(private val aadProperties: AADProperties) {
     }
 
     companion object {
-        /**
-         * Bygger Graph-klienten på samme måte som `GraphServiceClient(credential)`:
-         * standard Azure HTTP-klient for token, og Graph-middleware i OkHttp-klienten.
-         * Testene bruker parameterne til å peke mot en lokal server og stole på et testsertifikat.
-         */
         fun createGraphClient(
             aadProperties: AADProperties,
             customizeCredential: (ClientSecretCredentialBuilder) -> ClientSecretCredentialBuilder = { it },

@@ -18,10 +18,6 @@ import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
 import java.util.Base64
 
-/**
- * Sender e-post gjennom ekte azure-identity, Netty og Graph SDK mot WireMock over TLS.
- * Fanger oppgraderinger som ødelegger mailutsending, se #397.
- */
 class AADMailClientWireMockTest {
 
     companion object {
