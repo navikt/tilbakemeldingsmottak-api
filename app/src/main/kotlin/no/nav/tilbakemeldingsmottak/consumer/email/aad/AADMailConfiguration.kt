@@ -1,8 +1,10 @@
 package no.nav.tilbakemeldingsmottak.consumer.email.aad
 
-import com.azure.identity.ClientSecretCredential
 import com.azure.identity.ClientSecretCredentialBuilder
+import com.microsoft.graph.core.authentication.AzureIdentityAuthenticationProvider
+import com.microsoft.graph.core.requests.GraphClientFactory
 import com.microsoft.graph.serviceclient.GraphServiceClient
+import okhttp3.OkHttpClient
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -22,14 +24,26 @@ class AADMailConfiguration(private val aadProperties: AADProperties) {
 
     @Bean
     fun getGraphClient(): GraphServiceClient {
-        return GraphServiceClient(getClientCredentials())
+        return createGraphClient(aadProperties)
     }
 
-    private fun getClientCredentials(): ClientSecretCredential {
-        return ClientSecretCredentialBuilder()
-            .tenantId(aadProperties.tenant)
-            .clientId(aadProperties.clientId)
-            .clientSecret(aadProperties.clientSecret)
-            .build()
+    companion object {
+        fun createGraphClient(
+            aadProperties: AADProperties,
+            customizeCredential: (ClientSecretCredentialBuilder) -> ClientSecretCredentialBuilder = { it },
+            customizeHttpClient: (OkHttpClient.Builder) -> OkHttpClient.Builder = { it },
+        ): GraphServiceClient {
+            val credential = customizeCredential(
+                ClientSecretCredentialBuilder()
+                    .tenantId(aadProperties.tenant)
+                    .clientId(aadProperties.clientId)
+                    .clientSecret(aadProperties.clientSecret)
+            ).build()
+            val authProvider = AzureIdentityAuthenticationProvider(credential, emptyArray())
+            val httpClient = customizeHttpClient(
+                GraphClientFactory.create(GraphServiceClient.getGraphClientOptions())
+            ).build()
+            return GraphServiceClient(authProvider, httpClient)
+        }
     }
 }
