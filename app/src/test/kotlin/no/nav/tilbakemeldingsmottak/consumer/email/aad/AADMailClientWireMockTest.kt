@@ -1,7 +1,6 @@
 package no.nav.tilbakemeldingsmottak.consumer.email.aad
 
 import com.azure.core.http.netty.NettyAsyncHttpClientBuilder
-import com.azure.identity.ClientSecretCredentialBuilder
 import com.github.tomakehurst.wiremock.WireMockServer
 import com.github.tomakehurst.wiremock.client.WireMock.aResponse
 import com.github.tomakehurst.wiremock.client.WireMock.containing
@@ -11,11 +10,8 @@ import com.github.tomakehurst.wiremock.client.WireMock.post
 import com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor
 import com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig
-import com.microsoft.graph.serviceclient.GraphServiceClient
-import com.microsoft.kiota.authentication.AzureIdentityAccessTokenProvider
-import com.microsoft.kiota.authentication.BaseBearerTokenAuthenticationProvider
 import io.netty.handler.ssl.SslContextBuilder
-import okhttp3.OkHttpClient
+import okhttp3.Dns
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
@@ -23,6 +19,8 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import org.springframework.test.util.ReflectionTestUtils
 import reactor.netty.http.client.HttpClient as ReactorNettyHttpClient
+import java.net.InetAddress
+import java.net.Proxy
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyStore
@@ -37,6 +35,7 @@ class AADMailClientWireMockTest {
         private const val TENANT_ID = "00000000-0000-0000-0000-000000000001"
         private const val CLIENT_ID = "00000000-0000-0000-0000-000000000002"
         private const val SENDER_EMAIL = "sender@example.test"
+        private const val GRAPH_HOST = "graph.microsoft.com"
         private const val SEND_MAIL_PATH = "/v1.0/users/sender%40example.test/sendMail"
         private const val ACCESS_TOKEN = "wiremock-graph-access-token"
         private const val KEYSTORE_PASSWORD = "changeit"
@@ -101,7 +100,7 @@ class AADMailClientWireMockTest {
                 "-dname",
                 "CN=localhost",
                 "-ext",
-                "SAN=dns:localhost",
+                "SAN=dns:localhost,dns:$GRAPH_HOST",
             ).redirectErrorStream(true).start()
 
             val output = process.inputStream.bufferedReader().readText()
@@ -131,12 +130,14 @@ class AADMailClientWireMockTest {
             1,
             postRequestedFor(urlPathEqualTo("/$TENANT_ID/oauth2/v2.0/token"))
                 .withRequestBody(containing("client_id=$CLIENT_ID"))
-                .withRequestBody(containing("grant_type=client_credentials")),
+                .withRequestBody(containing("grant_type=client_credentials"))
+                .withRequestBody(containing("scope=https%3A%2F%2F$GRAPH_HOST%2F.default")),
         )
         wireMock.verify(
             1,
             postRequestedFor(urlPathEqualTo(SEND_MAIL_PATH))
                 .withHeader("Authorization", equalTo("Bearer $ACCESS_TOKEN"))
+                .withHeader("SdkVersion", containing("graph-java"))
                 .withRequestBody(matchingJsonPath("$.SaveToSentItems", equalTo("false")))
                 .withRequestBody(matchingJsonPath("$.Message.subject", equalTo("Test fra WireMock")))
                 .withRequestBody(matchingJsonPath("$.Message.body.content", equalTo("<p>Hei fra test</p>")))
@@ -220,31 +221,8 @@ class AADMailClientWireMockTest {
             ReactorNettyHttpClient.create().secure { it.sslContext(nettySslContext) },
         ).build()
 
-        val credential = ClientSecretCredentialBuilder()
-            .tenantId(TENANT_ID)
-            .clientId(CLIENT_ID)
-            .clientSecret("test-client-secret")
-            .authorityHost(httpsBaseUrl)
-            .disableInstanceDiscovery()
-            .httpClient(azureHttpClient)
-            .build()
-
         val okHttpSslContext = SSLContext.getInstance("TLS").apply {
             init(null, arrayOf(x509TrustManager), null)
-        }
-        val okHttpClient = OkHttpClient.Builder()
-            .sslSocketFactory(okHttpSslContext.socketFactory, x509TrustManager)
-            .build()
-
-        val authProvider = BaseBearerTokenAuthenticationProvider(
-            AzureIdentityAccessTokenProvider(
-                credential,
-                arrayOf("localhost"),
-                "https://graph.microsoft.com/.default",
-            ),
-        )
-        val graphClient = GraphServiceClient(authProvider, okHttpClient).apply {
-            requestAdapter.baseUrl = "$httpsBaseUrl/v1.0"
         }
 
         val aadProperties = AADProperties().apply {
@@ -253,6 +231,28 @@ class AADMailClientWireMockTest {
             clientSecret = "test-client-secret"
             email = SENDER_EMAIL
         }
+
+        // Bruker samme fabrikkmetode som prod. Testen overstyrer bare adresser og TLS-tillit.
+        // Graph-kallet går til graph.microsoft.com, som DNS-oppslaget under sender til WireMock.
+        // Da kjører også prod-sperren som bare sender token til Graph-verter.
+        val graphClient = AADMailConfiguration.createGraphClient(
+            aadProperties,
+            customizeCredential = {
+                it.authorityHost(httpsBaseUrl)
+                    .disableInstanceDiscovery()
+                    .httpClient(azureHttpClient)
+            },
+            customizeHttpClient = {
+                it.sslSocketFactory(okHttpSslContext.socketFactory, x509TrustManager)
+                    .proxy(Proxy.NO_PROXY)
+                    .dns { host ->
+                        if (host == GRAPH_HOST) listOf(InetAddress.getLoopbackAddress()) else Dns.SYSTEM.lookup(host)
+                    }
+            },
+        ).apply {
+            requestAdapter.baseUrl = "https://$GRAPH_HOST:${wireMock.httpsPort()}/v1.0"
+        }
+
         val mailClient = AADMailClientImpl(aadProperties, graphClient)
         return AzureEmailService(mailClient).also {
             ReflectionTestUtils.setField(it, "emailFromAddress", SENDER_EMAIL)
