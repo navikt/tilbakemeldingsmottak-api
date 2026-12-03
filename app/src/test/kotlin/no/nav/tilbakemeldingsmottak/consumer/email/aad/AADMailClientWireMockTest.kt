@@ -1,0 +1,261 @@
+package no.nav.tilbakemeldingsmottak.consumer.email.aad
+
+import com.azure.core.http.netty.NettyAsyncHttpClientBuilder
+import com.azure.identity.ClientSecretCredentialBuilder
+import com.github.tomakehurst.wiremock.WireMockServer
+import com.github.tomakehurst.wiremock.client.WireMock.aResponse
+import com.github.tomakehurst.wiremock.client.WireMock.containing
+import com.github.tomakehurst.wiremock.client.WireMock.equalTo
+import com.github.tomakehurst.wiremock.client.WireMock.matchingJsonPath
+import com.github.tomakehurst.wiremock.client.WireMock.post
+import com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor
+import com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig
+import com.microsoft.graph.serviceclient.GraphServiceClient
+import com.microsoft.kiota.authentication.AzureIdentityAccessTokenProvider
+import com.microsoft.kiota.authentication.BaseBearerTokenAuthenticationProvider
+import io.netty.handler.ssl.SslContextBuilder
+import okhttp3.OkHttpClient
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.BeforeAll
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import org.springframework.test.util.ReflectionTestUtils
+import reactor.netty.http.client.HttpClient as ReactorNettyHttpClient
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.KeyStore
+import java.util.Base64
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+
+class AADMailClientWireMockTest {
+
+    companion object {
+        private const val TENANT_ID = "00000000-0000-0000-0000-000000000001"
+        private const val CLIENT_ID = "00000000-0000-0000-0000-000000000002"
+        private const val SENDER_EMAIL = "sender@example.test"
+        private const val SEND_MAIL_PATH = "/v1.0/users/sender%40example.test/sendMail"
+        private const val ACCESS_TOKEN = "wiremock-graph-access-token"
+        private const val KEYSTORE_PASSWORD = "changeit"
+
+        private lateinit var wireMock: WireMockServer
+        private lateinit var trustManagerFactory: TrustManagerFactory
+
+        @JvmStatic
+        @BeforeAll
+        fun startWireMock(@TempDir tempDir: Path) {
+            val keyStorePath = tempDir.resolve("wiremock-localhost.p12")
+            generateLocalhostKeyStore(keyStorePath)
+
+            val trustStore = KeyStore.getInstance("PKCS12").apply {
+                Files.newInputStream(keyStorePath).use { input ->
+                    load(input, KEYSTORE_PASSWORD.toCharArray())
+                }
+            }
+            trustManagerFactory = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply {
+                init(trustStore)
+            }
+
+            wireMock = WireMockServer(
+                wireMockConfig()
+                    .dynamicPort()
+                    .dynamicHttpsPort()
+                    .keystorePath(keyStorePath.toAbsolutePath().toString())
+                    .keystoreType("PKCS12")
+                    .keystorePassword(KEYSTORE_PASSWORD)
+                    .keyManagerPassword(KEYSTORE_PASSWORD),
+            )
+            wireMock.start()
+        }
+
+        @JvmStatic
+        @AfterAll
+        fun stopWireMock() {
+            if (::wireMock.isInitialized) {
+                wireMock.stop()
+            }
+        }
+
+        private fun generateLocalhostKeyStore(keyStorePath: Path) {
+            val keytoolExecutable = Path.of(System.getProperty("java.home"), "bin", "keytool").toString()
+            val process = ProcessBuilder(
+                keytoolExecutable,
+                "-genkeypair",
+                "-alias",
+                "wiremock",
+                "-keyalg",
+                "RSA",
+                "-keysize",
+                "2048",
+                "-validity",
+                "1",
+                "-storetype",
+                "PKCS12",
+                "-keystore",
+                keyStorePath.toAbsolutePath().toString(),
+                "-storepass",
+                KEYSTORE_PASSWORD,
+                "-dname",
+                "CN=localhost",
+                "-ext",
+                "SAN=dns:localhost",
+            ).redirectErrorStream(true).start()
+
+            val output = process.inputStream.bufferedReader().readText()
+            check(process.waitFor() == 0) { "Failed to generate localhost keystore with keytool: $output" }
+        }
+    }
+
+    @BeforeEach
+    fun resetWireMock() {
+        wireMock.resetAll()
+    }
+
+    @Test
+    fun `sends simple email through Azure identity Netty client and Graph SDK`() {
+        stubEntraTokenEndpoint()
+        stubGraphSendMailEndpoint()
+
+        val emailService = createAzureEmailService()
+
+        emailService.sendSimpleMessage(
+            mottaker = "recipient@example.test",
+            subject = "Test fra WireMock",
+            content = "<p>Hei fra test</p>",
+        )
+
+        wireMock.verify(
+            1,
+            postRequestedFor(urlPathEqualTo("/$TENANT_ID/oauth2/v2.0/token"))
+                .withRequestBody(containing("client_id=$CLIENT_ID"))
+                .withRequestBody(containing("grant_type=client_credentials")),
+        )
+        wireMock.verify(
+            1,
+            postRequestedFor(urlPathEqualTo(SEND_MAIL_PATH))
+                .withHeader("Authorization", equalTo("Bearer $ACCESS_TOKEN"))
+                .withRequestBody(matchingJsonPath("$.SaveToSentItems", equalTo("false")))
+                .withRequestBody(matchingJsonPath("$.Message.subject", equalTo("Test fra WireMock")))
+                .withRequestBody(matchingJsonPath("$.Message.body.content", equalTo("<p>Hei fra test</p>")))
+                .withRequestBody(matchingJsonPath("$.Message.from.emailAddress.address", equalTo(SENDER_EMAIL)))
+                .withRequestBody(
+                    matchingJsonPath("$.Message.toRecipients[0].emailAddress.address", equalTo("recipient@example.test")),
+                ),
+        )
+    }
+
+    @Test
+    fun `sends email with pdf attachment through Azure identity Netty client and Graph SDK`() {
+        stubEntraTokenEndpoint()
+        stubGraphSendMailEndpoint()
+
+        val emailService = createAzureEmailService()
+        val pdfBytes = "%PDF-1.4 test".toByteArray()
+
+        emailService.sendMessageWithAttachments(
+            mottaker = "recipient@example.test",
+            subject = "Vedleggstest",
+            content = "<p>Se vedlegg</p>",
+            attachment = pdfBytes,
+            attachmentName = "klage.pdf",
+        )
+
+        wireMock.verify(
+            1,
+            postRequestedFor(urlPathEqualTo("/$TENANT_ID/oauth2/v2.0/token")),
+        )
+        wireMock.verify(
+            1,
+            postRequestedFor(urlPathEqualTo(SEND_MAIL_PATH))
+                .withHeader("Authorization", equalTo("Bearer $ACCESS_TOKEN"))
+                .withRequestBody(matchingJsonPath("$.Message.attachments[0].name", equalTo("klage.pdf")))
+                .withRequestBody(matchingJsonPath("$.Message.attachments[0].contentType", equalTo("application/pdf")))
+                .withRequestBody(
+                    matchingJsonPath(
+                        "$.Message.attachments[0].contentBytes",
+                        equalTo(Base64.getEncoder().encodeToString(pdfBytes)),
+                    ),
+                ),
+        )
+    }
+
+    private fun stubEntraTokenEndpoint() {
+        wireMock.stubFor(
+            post(urlPathEqualTo("/$TENANT_ID/oauth2/v2.0/token"))
+                .willReturn(
+                    aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(
+                            """
+                            {
+                              "token_type": "Bearer",
+                              "expires_in": 3600,
+                              "access_token": "$ACCESS_TOKEN"
+                            }
+                            """.trimIndent(),
+                        ),
+                ),
+        )
+    }
+
+    private fun stubGraphSendMailEndpoint() {
+        wireMock.stubFor(
+            post(urlPathEqualTo(SEND_MAIL_PATH))
+                .willReturn(aResponse().withStatus(202)),
+        )
+    }
+
+    private fun createAzureEmailService(): AzureEmailService {
+        val httpsBaseUrl = "https://localhost:${wireMock.httpsPort()}"
+        val x509TrustManager = trustManagerFactory.trustManagers.filterIsInstance<X509TrustManager>().first()
+
+        val nettySslContext = SslContextBuilder.forClient()
+            .trustManager(trustManagerFactory)
+            .build()
+        val azureHttpClient = NettyAsyncHttpClientBuilder(
+            ReactorNettyHttpClient.create().secure { it.sslContext(nettySslContext) },
+        ).build()
+
+        val credential = ClientSecretCredentialBuilder()
+            .tenantId(TENANT_ID)
+            .clientId(CLIENT_ID)
+            .clientSecret("test-client-secret")
+            .authorityHost(httpsBaseUrl)
+            .disableInstanceDiscovery()
+            .httpClient(azureHttpClient)
+            .build()
+
+        val okHttpSslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(x509TrustManager), null)
+        }
+        val okHttpClient = OkHttpClient.Builder()
+            .sslSocketFactory(okHttpSslContext.socketFactory, x509TrustManager)
+            .build()
+
+        val authProvider = BaseBearerTokenAuthenticationProvider(
+            AzureIdentityAccessTokenProvider(
+                credential,
+                arrayOf("localhost"),
+                "https://graph.microsoft.com/.default",
+            ),
+        )
+        val graphClient = GraphServiceClient(authProvider, okHttpClient).apply {
+            requestAdapter.baseUrl = "$httpsBaseUrl/v1.0"
+        }
+
+        val aadProperties = AADProperties().apply {
+            tenant = TENANT_ID
+            clientId = CLIENT_ID
+            clientSecret = "test-client-secret"
+            email = SENDER_EMAIL
+        }
+        val mailClient = AADMailClientImpl(aadProperties, graphClient)
+        return AzureEmailService(mailClient).also {
+            ReflectionTestUtils.setField(it, "emailFromAddress", SENDER_EMAIL)
+        }
+    }
+}
