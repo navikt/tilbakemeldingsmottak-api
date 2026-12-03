@@ -11,11 +11,14 @@ import com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor
 import com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig
 import io.netty.handler.ssl.SslContextBuilder
+import no.nav.tilbakemeldingsmottak.consumer.email.SendEmailException
 import okhttp3.Dns
 import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.junit.jupiter.api.io.TempDir
 import org.springframework.test.util.ReflectionTestUtils
 import reactor.netty.http.client.HttpClient as ReactorNettyHttpClient
@@ -181,6 +184,58 @@ class AADMailClientWireMockTest {
                     ),
                 ),
         )
+    }
+
+    @Test
+    fun `throws SendEmailException when Graph rejects sendMail`() {
+        stubEntraTokenEndpoint()
+        wireMock.stubFor(
+            post(urlPathEqualTo(SEND_MAIL_PATH))
+                .willReturn(
+                    aResponse()
+                        .withStatus(500)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody("""{"error":{"code":"generalException","message":"Avvist av Graph i test"}}"""),
+                ),
+        )
+
+        val emailService = createAzureEmailService()
+
+        val exception = assertThrows<SendEmailException> {
+            emailService.sendSimpleMessage("recipient@example.test", "Feiltest", "<p>Feiler</p>")
+        }
+        assertTrue(exception.message.orEmpty().contains("Avvist av Graph i test"), "Uventet feilmelding: ${exception.message}")
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo(SEND_MAIL_PATH)))
+    }
+
+    @Test
+    fun `throws SendEmailException without calling Graph when token request fails`() {
+        wireMock.stubFor(
+            post(urlPathEqualTo("/$TENANT_ID/oauth2/v2.0/token"))
+                .willReturn(
+                    aResponse()
+                        .withStatus(400)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(
+                            """
+                            {
+                              "error": "invalid_client",
+                              "error_description": "Avvist av Entra i test"
+                            }
+                            """.trimIndent(),
+                        ),
+                ),
+        )
+        stubGraphSendMailEndpoint()
+
+        val emailService = createAzureEmailService()
+
+        val exception = assertThrows<SendEmailException> {
+            emailService.sendSimpleMessage("recipient@example.test", "Feiltest", "<p>Feiler</p>")
+        }
+        assertTrue(exception.message.orEmpty().contains("Avvist av Entra i test"), "Uventet feilmelding: ${exception.message}")
+        wireMock.verify(1, postRequestedFor(urlPathEqualTo("/$TENANT_ID/oauth2/v2.0/token")))
+        wireMock.verify(0, postRequestedFor(urlPathEqualTo(SEND_MAIL_PATH)))
     }
 
     private fun stubEntraTokenEndpoint() {
